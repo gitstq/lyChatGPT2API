@@ -1,7 +1,7 @@
 services:
   app:
-    image: ghcr.io/remotepinee/chatgpt2api:latest
-    container_name: chatgpt2api
+    image: ghcr.io/gitstq/lychatgpt2api:latest
+    container_name: lyChatGPT2API
     restart: unless-stopped
     ports:
       - "3000:80"

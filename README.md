@@ -34,12 +34,13 @@
 ## 快速开始
 
 已发布镜像支持 `linux/amd64` 与 `linux/arm64`，在 x86 服务器和 Apple Silicon / ARM Linux 设备上都会自动拉取匹配架构的版本。
+默认 Docker 镜像：`ghcr.io/gitstq/lychatgpt2api:latest`。
 
 ### Docker 运行
 
 ```bash
-git clone https://github.com/RemotePinee/ChatGPT2API.git
-cd ChatGPT2API
+git clone https://github.com/gitstq/lyChatGPT2API.git
+cd lyChatGPT2API
 docker compose up -d
 ```
 
@@ -54,8 +55,8 @@ docker compose up -d
 启动后端：
 
 ```bash
-git clone https://github.com/RemotePinee/ChatGPT2API.git
-cd ChatGPT2API
+git clone https://github.com/gitstq/lyChatGPT2API.git
+cd lyChatGPT2API
 uv sync
 uv run main.py
 ```
@@ -63,7 +64,7 @@ uv run main.py
 启动前端：
 
 ```bash
-cd ChatGPT2API/web
+cd lyChatGPT2API/web
 bun install
 bun run dev
 ```
@@ -156,11 +157,11 @@ environment:
 提供配套的安卓客户端 **Draw**，与本项目后端深度对接，覆盖文生图、图生图、画廊、作品管理等场景。
 
 > [!NOTE]
-> 安卓客户端为闭源发布，仅以 APK 形式在 [Releases](https://github.com/RemotePinee/ChatGPT2API/releases) 提供下载；本仓库不包含其源码。后端 API 完全开源，欢迎基于 [`docs/android-integration.md`](docs/android-integration.md) 自行实现客户端。
+> 安卓客户端为闭源发布，仅以 APK 形式在 [Releases](https://github.com/gitstq/lyChatGPT2API/releases) 提供下载；本仓库不包含其源码。后端 API 完全开源，欢迎基于 [`docs/android-integration.md`](docs/android-integration.md) 自行实现客户端。
 
 ### 下载安装
 
-1. 在 [Releases](https://github.com/RemotePinee/ChatGPT2API/releases) 页面下载最新版 `Draw-vX.Y.Z.apk`
+1. 在 [Releases](https://github.com/gitstq/lyChatGPT2API/releases) 页面下载最新版 `Draw-vX.Y.Z.apk`
 2. 安装后启动，首次进入填写：
    - **后端地址**：你部署的 ChatGPT2API 实例地址（例如 `https://api.example.com`）
    - **访问密钥**：管理员根 key（`config.json` 的 `auth-key`）或在设置页创建的 user 密钥
