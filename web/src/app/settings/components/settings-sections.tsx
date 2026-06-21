@@ -33,6 +33,11 @@ export function AccountSection() {
   const setAutoRemoveInvalidAccounts = useSettingsStore((s) => s.setAutoRemoveInvalidAccounts);
   const setAutoRemoveRateLimitedAccounts = useSettingsStore((s) => s.setAutoRemoveRateLimitedAccounts);
   const setAutoRemoveUnhealthyAccounts = useSettingsStore((s) => s.setAutoRemoveUnhealthyAccounts);
+  const setImageProbeSuccessTtlSecs = useSettingsStore((s) => s.setImageProbeSuccessTtlSecs);
+  const setImageProbeFailureTtlSecs = useSettingsStore((s) => s.setImageProbeFailureTtlSecs);
+  const setImageProbeTimeoutSecs = useSettingsStore((s) => s.setImageProbeTimeoutSecs);
+  const setAccountInfoRefreshTtlSecs = useSettingsStore((s) => s.setAccountInfoRefreshTtlSecs);
+  const setCodexOAuthRefreshSkewSecs = useSettingsStore((s) => s.setCodexOAuthRefreshSkewSecs);
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
@@ -67,6 +72,59 @@ export function AccountSection() {
         />
         自动移除健康状态异常的账号
       </label>
+      <div className="space-y-3 md:col-span-2">
+        <div>
+          <div className="text-sm text-stone-700">生图前探测优化</div>
+          <p className={HELP_CLASS}>控制生图入口的轻量存活探测、失败退避和后台完整信息刷新。</p>
+        </div>
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="space-y-2">
+            <label className={LABEL_CLASS}>成功缓存 TTL（秒）</label>
+            <Input
+              value={String(config?.image_probe_success_ttl_secs || "")}
+              onChange={(e) => setImageProbeSuccessTtlSecs(e.target.value)}
+              placeholder="5"
+              className={INPUT_CLASS}
+            />
+          </div>
+          <div className="space-y-2">
+            <label className={LABEL_CLASS}>失败退避（秒）</label>
+            <Input
+              value={String(config?.image_probe_failure_ttl_secs || "")}
+              onChange={(e) => setImageProbeFailureTtlSecs(e.target.value)}
+              placeholder="10"
+              className={INPUT_CLASS}
+            />
+          </div>
+          <div className="space-y-2">
+            <label className={LABEL_CLASS}>快探超时（秒）</label>
+            <Input
+              value={String(config?.image_probe_timeout_secs || "")}
+              onChange={(e) => setImageProbeTimeoutSecs(e.target.value)}
+              placeholder="5"
+              className={INPUT_CLASS}
+            />
+          </div>
+          <div className="space-y-2">
+            <label className={LABEL_CLASS}>完整刷新 TTL（秒）</label>
+            <Input
+              value={String(config?.account_info_refresh_ttl_secs || "")}
+              onChange={(e) => setAccountInfoRefreshTtlSecs(e.target.value)}
+              placeholder="300"
+              className={INPUT_CLASS}
+            />
+          </div>
+          <div className="space-y-2">
+            <label className={LABEL_CLASS}>OAuth 提前刷新（秒）</label>
+            <Input
+              value={String(config?.codex_oauth_refresh_skew_secs || "")}
+              onChange={(e) => setCodexOAuthRefreshSkewSecs(e.target.value)}
+              placeholder="300"
+              className={INPUT_CLASS}
+            />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

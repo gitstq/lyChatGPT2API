@@ -25,6 +25,8 @@ class AccountService:
         self._index = 0
         self._accounts = self._load_accounts()
         self._image_inflight: dict[str, int] = {}
+        self._image_probe_success_at: dict[str, datetime] = {}
+        self._image_probe_failed_at: dict[str, datetime] = {}
 
     def _load_accounts(self) -> dict[str, dict]:
         accounts = self.storage.load_accounts()
@@ -52,6 +54,25 @@ class AccountService:
             return None
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
+    @classmethod
+    def _parse_expires_at(cls, value: object) -> datetime | None:
+        if isinstance(value, (int, float)):
+            try:
+                return datetime.fromtimestamp(float(value), timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                return None
+        text = str(value or "").strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            return cls._parse_datetime(text)
+        try:
+            return datetime.fromtimestamp(number, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+
     @staticmethod
     def _format_datetime(value: datetime) -> str:
         if value.tzinfo is None:
@@ -66,6 +87,53 @@ class AccountService:
     def _is_runtime_rate_limited(cls, account: dict) -> bool:
         reset_at = cls._rate_limit_reset_at(account)
         return bool(reset_at and datetime.now(timezone.utc) < reset_at)
+
+    def _is_probe_success_fresh_locked(self, access_token: str, now: datetime | None = None) -> bool:
+        checked_at = self._image_probe_success_at.get(access_token)
+        if checked_at is None:
+            return False
+        now = now or datetime.now(timezone.utc)
+        ttl = timedelta(seconds=max(1, int(config.image_probe_success_ttl_secs or 1)))
+        if now - checked_at < ttl:
+            return True
+        self._image_probe_success_at.pop(access_token, None)
+        return False
+
+    def _is_probe_failure_active_locked(self, access_token: str, now: datetime | None = None) -> bool:
+        failed_at = self._image_probe_failed_at.get(access_token)
+        if failed_at is None:
+            return False
+        now = now or datetime.now(timezone.utc)
+        ttl = timedelta(seconds=max(1, int(config.image_probe_failure_ttl_secs or 1)))
+        if now - failed_at < ttl:
+            return True
+        self._image_probe_failed_at.pop(access_token, None)
+        return False
+
+    def _is_probe_success_fresh(self, access_token: str) -> bool:
+        with self._lock:
+            return self._is_probe_success_fresh_locked(access_token)
+
+    def _mark_probe_success(self, access_token: str) -> None:
+        if not access_token:
+            return
+        with self._lock:
+            self._image_probe_success_at[access_token] = datetime.now(timezone.utc)
+            self._image_probe_failed_at.pop(access_token, None)
+
+    def _mark_probe_failure(self, access_token: str) -> None:
+        if not access_token:
+            return
+        with self._lock:
+            self._image_probe_failed_at[access_token] = datetime.now(timezone.utc)
+            self._image_probe_success_at.pop(access_token, None)
+
+    def _clear_probe_cache(self, access_token: str) -> None:
+        if not access_token:
+            return
+        with self._lock:
+            self._image_probe_success_at.pop(access_token, None)
+            self._image_probe_failed_at.pop(access_token, None)
 
     @staticmethod
     def _is_rate_limit_error(exc: Exception | str) -> bool:
@@ -104,6 +172,7 @@ class AccountService:
         access_token = str(access_token or "").strip()
         if not access_token:
             return False
+        self._clear_probe_cache(access_token)
         self.release_image_slot(access_token)
         return self.remove_invalid_token(access_token, event)
 
@@ -251,6 +320,7 @@ class AccountService:
         normalized["expires_at"] = normalized.get("expires_at") or normalized.get("expired") or None
         normalized["client_id"] = normalized.get("client_id") or None
         normalized["created_at"] = normalized.get("created_at") or None
+        normalized["remote_info_refreshed_at"] = normalized.get("remote_info_refreshed_at") or None
         return normalized
 
     def list_tokens(self) -> list[str]:
@@ -273,6 +343,7 @@ class AccountService:
                and self._account_matches_any_plan_type(item, plan_types)
                and self._account_matches_source_type(item, source_type)
                and (token := item.get("access_token") or "")
+               and not self._is_probe_failure_active_locked(token)
                and token not in excluded
         ]
 
@@ -323,6 +394,40 @@ class AccountService:
                 self._image_inflight[access_token] = current_inflight - 1
             self._image_slot_condition.notify_all()
 
+    def _probe_access_token(self, access_token: str, event: str) -> str:
+        from services.openai_backend_api import OpenAIBackendAPI
+
+        active_token = access_token
+        timeout_secs = max(1, int(config.image_probe_timeout_secs or 1))
+        try:
+            OpenAIBackendAPI(active_token).probe_user(timeout_secs)
+        except Exception as exc:
+            if not self._is_invalid_token_error(exc):
+                raise
+            refreshed_token = self.refresh_oauth_access_token(active_token, force=True)
+            if not refreshed_token:
+                self.invalidate_token(active_token, event)
+                raise
+            active_token = refreshed_token
+            try:
+                OpenAIBackendAPI(active_token).probe_user(timeout_secs)
+            except Exception as refresh_exc:
+                if self._is_invalid_token_error(refresh_exc):
+                    self.invalidate_token(active_token, event)
+                elif self._is_rate_limit_error(refresh_exc):
+                    self.mark_image_rate_limited(
+                        active_token,
+                        error=str(refresh_exc),
+                        headers=getattr(refresh_exc, "headers", None),
+                        body=getattr(refresh_exc, "body", None),
+                    )
+                else:
+                    self._mark_probe_failure(active_token)
+                    self.release_image_slot(active_token)
+                raise
+        self._mark_probe_success(active_token)
+        return active_token
+
     def get_available_access_token(
             self,
             plan_type: str | None = None,
@@ -339,8 +444,10 @@ class AccountService:
                 plan_types=plan_types,
             )
             attempted_tokens.add(access_token)
+            if self._is_probe_success_fresh(access_token):
+                return access_token
             try:
-                account = self.fetch_remote_info(access_token, "get_available_access_token")
+                active_token = self._probe_access_token(access_token, "get_available_access_token")
             except Exception as exc:
                 if self._is_rate_limit_error(exc):
                     self.mark_image_rate_limited(
@@ -350,11 +457,12 @@ class AccountService:
                         body=getattr(exc, "body", None),
                     )
                 elif self._is_invalid_token_error(exc):
-                    self.invalidate_token(access_token, "get_available_access_token")
+                    pass
                 else:
+                    self._mark_probe_failure(access_token)
                     self.release_image_slot(access_token)
                 continue
-            active_token = str((account or {}).get("access_token") or access_token)
+            account = self.get_account(active_token) or {}
             if (
                     self._is_image_account_available(account or {})
                     and self._account_matches_plan_type(account or {}, plan_type)
@@ -362,6 +470,7 @@ class AccountService:
                     and self._account_matches_source_type(account or {}, source_type)
             ):
                 return active_token
+            attempted_tokens.add(active_token)
             self.release_image_slot(active_token)
 
     def list_available_text_account_types(self) -> list[str]:
@@ -445,6 +554,29 @@ class AccountService:
                 if item.get("status") == "限流"
                    and (token := item.get("access_token") or "")
             ]
+
+    def _is_remote_info_stale(self, account: dict, now: datetime | None = None) -> bool:
+        refreshed_at = self._parse_datetime(account.get("remote_info_refreshed_at"))
+        if refreshed_at is None:
+            return True
+        now = now or datetime.now(timezone.utc)
+        ttl = timedelta(seconds=max(1, int(config.account_info_refresh_ttl_secs or 1)))
+        return now - refreshed_at >= ttl
+
+    def list_refresh_candidate_tokens(self) -> list[str]:
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            tokens: list[str] = []
+            for item in self._accounts.values():
+                token = item.get("access_token") or ""
+                if not token:
+                    continue
+                if item.get("status") == "限流":
+                    tokens.append(token)
+                    continue
+                if self._is_image_account_available(item) and self._is_remote_info_stale(item, now):
+                    tokens.append(token)
+            return tokens
 
     def list_unhealthy_tokens(self) -> list[str]:
         with self._lock:
@@ -589,6 +721,8 @@ class AccountService:
                     removed_accounts.append(dict(account))
             for token in target_set:
                 self._image_inflight.pop(token, None)
+                self._image_probe_success_at.pop(token, None)
+                self._image_probe_failed_at.pop(token, None)
             if removed:
                 if self._accounts:
                     self._index %= len(self._accounts)
@@ -648,6 +782,8 @@ class AccountService:
             if account is None:
                 return None
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+                self._image_probe_success_at.pop(access_token, None)
+                self._image_probe_failed_at.pop(access_token, None)
                 self._accounts.pop(access_token, None)
                 self._save_accounts()
                 log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
@@ -687,12 +823,17 @@ class AccountService:
             if account is None:
                 return None
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+                self._image_probe_success_at.pop(access_token, None)
+                self._image_probe_failed_at.pop(access_token, None)
                 self._accounts.pop(access_token, None)
                 self._save_accounts()
                 log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
                 return None
             self._accounts[access_token] = account
             self._save_accounts()
+            if success:
+                self._image_probe_success_at[access_token] = datetime.now(timezone.utc)
+                self._image_probe_failed_at.pop(access_token, None)
             return dict(account)
         return None
 
@@ -867,6 +1008,8 @@ class AccountService:
             account = self._normalize_account(next_item)
             if account is None:
                 return None
+            self._image_probe_success_at.pop(access_token, None)
+            self._image_probe_failed_at.pop(access_token, None)
             self._accounts[access_token] = account
             self._save_accounts()
         log_service.add(LOG_TYPE_ACCOUNT, "账号触发上游 429 限流", {
@@ -880,13 +1023,14 @@ class AccountService:
         if not access_token:
             raise ValueError("access_token is required")
 
+        refreshed_at = self._format_datetime(datetime.now(timezone.utc))
         try:
             from services.openai_backend_api import OpenAIBackendAPI
             result = OpenAIBackendAPI(access_token).get_user_info()
         except Exception as exc:
             if not self._is_invalid_token_error(exc):
                 raise
-            refreshed_token = self.refresh_oauth_access_token(access_token)
+            refreshed_token = self.refresh_oauth_access_token(access_token, force=True)
             if not refreshed_token:
                 self.invalidate_token(access_token, event)
                 raise
@@ -898,15 +1042,23 @@ class AccountService:
                 self.invalidate_token(refreshed_token, event)
                 raise
             access_token = refreshed_token
-        return self.update_account(access_token, result)
+        account = self.update_account(access_token, {**result, "remote_info_refreshed_at": refreshed_at})
+        if account is not None:
+            self._mark_probe_success(str(account.get("access_token") or access_token))
+        return account
 
-    def refresh_oauth_access_token(self, access_token: str) -> str:
+    def refresh_oauth_access_token(self, access_token: str, *, force: bool = False) -> str:
         account = self.get_account(access_token)
         if not account:
             return ""
         refresh_token = self._clean_string(account.get("refresh_token"))
         if not refresh_token:
             return ""
+        if not force:
+            expires_at = self._parse_expires_at(account.get("expires_at"))
+            skew = timedelta(seconds=max(1, int(config.codex_oauth_refresh_skew_secs or 1)))
+            if expires_at is not None and expires_at - datetime.now(timezone.utc) > skew:
+                return ""
         try:
             from services.openai_backend_api import refresh_codex_oauth_token
             token_payload = refresh_codex_oauth_token(
@@ -939,6 +1091,10 @@ class AccountService:
             inflight = int(self._image_inflight.pop(access_token, 0))
             if inflight:
                 self._image_inflight[new_access_token] = int(self._image_inflight.get(new_access_token, 0)) + inflight
+            self._image_probe_success_at.pop(access_token, None)
+            self._image_probe_failed_at.pop(access_token, None)
+            self._image_probe_success_at.pop(new_access_token, None)
+            self._image_probe_failed_at.pop(new_access_token, None)
             self._save_accounts()
         return new_access_token
 

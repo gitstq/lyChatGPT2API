@@ -74,6 +74,17 @@ class ConfigLoadingTests(unittest.TestCase):
             store.update({"auto_remove_unhealthy_accounts": "on"})
             self.assertTrue(store.auto_remove_unhealthy_accounts)
 
+    def test_image_probe_settings_defaults_are_exposed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self.config_module.ConfigStore(Path(tmp_dir) / "config.json")
+            data = store.get()
+
+            self.assertEqual(data["image_probe_success_ttl_secs"], 5)
+            self.assertEqual(data["image_probe_failure_ttl_secs"], 10)
+            self.assertEqual(data["image_probe_timeout_secs"], 5)
+            self.assertEqual(data["account_info_refresh_ttl_secs"], 300)
+            self.assertEqual(data["codex_oauth_refresh_skew_secs"], 300)
+
 
 if __name__ == "__main__":
     unittest.main()

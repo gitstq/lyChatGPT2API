@@ -212,6 +212,41 @@ class ConfigStore:
             return 3
 
     @property
+    def image_probe_success_ttl_secs(self) -> int:
+        try:
+            return max(1, int(self.data.get("image_probe_success_ttl_secs", 5)))
+        except (TypeError, ValueError):
+            return 5
+
+    @property
+    def image_probe_failure_ttl_secs(self) -> int:
+        try:
+            return max(1, int(self.data.get("image_probe_failure_ttl_secs", 10)))
+        except (TypeError, ValueError):
+            return 10
+
+    @property
+    def image_probe_timeout_secs(self) -> int:
+        try:
+            return max(1, int(self.data.get("image_probe_timeout_secs", 5)))
+        except (TypeError, ValueError):
+            return 5
+
+    @property
+    def account_info_refresh_ttl_secs(self) -> int:
+        try:
+            return max(1, int(self.data.get("account_info_refresh_ttl_secs", 300)))
+        except (TypeError, ValueError):
+            return 300
+
+    @property
+    def codex_oauth_refresh_skew_secs(self) -> int:
+        try:
+            return max(1, int(self.data.get("codex_oauth_refresh_skew_secs", 300)))
+        except (TypeError, ValueError):
+            return 300
+
+    @property
     def auto_remove_invalid_accounts(self) -> bool:
         value = self.data.get("auto_remove_invalid_accounts", False)
         if isinstance(value, str):
@@ -343,6 +378,11 @@ class ConfigStore:
         data["cleanup_protect_user_images"] = self.cleanup_protect_user_images
         data["image_poll_timeout_secs"] = self.image_poll_timeout_secs
         data["image_account_concurrency"] = self.image_account_concurrency
+        data["image_probe_success_ttl_secs"] = self.image_probe_success_ttl_secs
+        data["image_probe_failure_ttl_secs"] = self.image_probe_failure_ttl_secs
+        data["image_probe_timeout_secs"] = self.image_probe_timeout_secs
+        data["account_info_refresh_ttl_secs"] = self.account_info_refresh_ttl_secs
+        data["codex_oauth_refresh_skew_secs"] = self.codex_oauth_refresh_skew_secs
         data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
         data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
         data["auto_remove_unhealthy_accounts"] = self.auto_remove_unhealthy_accounts

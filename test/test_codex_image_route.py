@@ -37,7 +37,7 @@ class CodexImageRouteTests(unittest.TestCase):
                     "image_quota_unknown": True,
                 }
 
-            def refresh_oauth_access_token(self, token):
+            def refresh_oauth_access_token(self, token, force=False):
                 calls.append(("refresh", {"token": token}))
                 return ""
 
@@ -90,7 +90,7 @@ class CodexImageRouteTests(unittest.TestCase):
                     "image_quota_unknown": True,
                 }
 
-            def refresh_oauth_access_token(self, token):
+            def refresh_oauth_access_token(self, token, force=False):
                 return ""
 
             def mark_image_result(self, token, success):
@@ -147,7 +147,7 @@ class CodexImageRouteTests(unittest.TestCase):
                     "image_quota_unknown": True,
                 }
 
-            def refresh_oauth_access_token(self, token):
+            def refresh_oauth_access_token(self, token, force=False):
                 return ""
 
             def mark_image_rate_limited(self, token, **kwargs):
@@ -214,7 +214,7 @@ class CodexImageRouteTests(unittest.TestCase):
                     "image_quota_unknown": True,
                 }
 
-            def refresh_oauth_access_token(self, token):
+            def refresh_oauth_access_token(self, token, force=False):
                 return ""
 
             def invalidate_token(self, token, event):
@@ -256,6 +256,72 @@ class CodexImageRouteTests(unittest.TestCase):
         self.assertEqual(generated_tokens, ["codex-token-1", "codex-token-2"])
         self.assertIn(("invalid", {"token": "codex-token-1", "event": "codex_image_stream"}), calls)
         self.assertIn(("mark", {"token": "codex-token-2", "success": True}), calls)
+        self.assertEqual(result["data"][0]["b64_json"], tiny_png_b64())
+
+    def test_high_resolution_401_force_refreshes_codex_token_before_switching_account(self):
+        calls = []
+
+        class FakeAccountService:
+            def get_available_access_token(self, **kwargs):
+                calls.append(("token", kwargs))
+                return "codex-token-1"
+
+            def get_account(self, token):
+                return {
+                    "access_token": token,
+                    "type": "Plus",
+                    "status": "正常",
+                    "source_type": "codex",
+                    "quota": 1,
+                    "image_quota_unknown": True,
+                }
+
+            def refresh_oauth_access_token(self, token, force=False):
+                calls.append(("refresh", {"token": token, "force": force}))
+                if token == "codex-token-1" and force:
+                    return "codex-token-1-fresh"
+                return ""
+
+            def invalidate_token(self, token, event):
+                calls.append(("invalid", {"token": token, "event": event}))
+                return True
+
+            def mark_image_result(self, token, success):
+                calls.append(("mark", {"token": token, "success": success}))
+
+        class FakeBackend:
+            def __init__(self, access_token):
+                self.access_token = access_token
+
+            def generate_codex_image(self, **kwargs):
+                calls.append(("generate", {"token": self.access_token, **kwargs}))
+                if self.access_token == "codex-token-1":
+                    raise UpstreamHTTPError(
+                        "/backend-api/codex/responses",
+                        401,
+                        {"error": {"code": "token_revoked", "message": "invalidated oauth token"}},
+                    )
+                return [{"type": "image_generation_call", "result": tiny_png_b64()}]
+
+        with (
+            mock.patch.object(conversation, "account_service", FakeAccountService()),
+            mock.patch.object(conversation, "OpenAIBackendAPI", FakeBackend),
+        ):
+            result = collect_image_outputs(stream_image_outputs_with_pool(
+                ConversationRequest(
+                    model="gpt-image-2",
+                    prompt="cat",
+                    resolution="4k",
+                    size="9:16",
+                    response_format="b64_json",
+                )
+            ))
+
+        generated_tokens = [payload["token"] for kind, payload in calls if kind == "generate"]
+        self.assertEqual(generated_tokens, ["codex-token-1", "codex-token-1-fresh"])
+        self.assertIn(("refresh", {"token": "codex-token-1", "force": True}), calls)
+        self.assertNotIn(("invalid", {"token": "codex-token-1", "event": "codex_image_stream"}), calls)
+        self.assertIn(("mark", {"token": "codex-token-1-fresh", "success": True}), calls)
         self.assertEqual(result["data"][0]["b64_json"], tiny_png_b64())
 
     def test_web_image_invalid_token_after_progress_retries_next_account(self):

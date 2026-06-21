@@ -238,10 +238,13 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
                     removed = int(result.get("removed") or 0)
                     if removed:
                         print(f"[account-limited-watcher] removed {removed} unhealthy accounts")
-                limited_tokens = account_service.list_limited_tokens()
-                if limited_tokens:
-                    print(f"[account-limited-watcher] checking {len(limited_tokens)} limited accounts")
-                    account_service.refresh_accounts(limited_tokens)
+                list_refresh_tokens = getattr(account_service, "list_refresh_candidate_tokens", None)
+                if list_refresh_tokens is None:
+                    list_refresh_tokens = account_service.list_limited_tokens
+                refresh_tokens = list_refresh_tokens()
+                if refresh_tokens:
+                    print(f"[account-limited-watcher] checking {len(refresh_tokens)} refresh candidate accounts")
+                    account_service.refresh_accounts(refresh_tokens)
             except Exception as exc:
                 print(f"[account-limited-watcher] fail {exc}")
             stop_event.wait(interval_seconds)

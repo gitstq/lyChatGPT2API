@@ -83,6 +83,11 @@ export type SettingsConfig = {
   cleanup_protect_user_images?: boolean;
   image_poll_timeout_secs?: number | string;
   image_account_concurrency?: number | string;
+  image_probe_success_ttl_secs?: number | string;
+  image_probe_failure_ttl_secs?: number | string;
+  image_probe_timeout_secs?: number | string;
+  account_info_refresh_ttl_secs?: number | string;
+  codex_oauth_refresh_skew_secs?: number | string;
   auto_remove_invalid_accounts?: boolean;
   auto_remove_rate_limited_accounts?: boolean;
   auto_remove_unhealthy_accounts?: boolean;

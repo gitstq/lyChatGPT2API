@@ -258,14 +258,20 @@ class OpenAIBackendAPI:
                 return int(item.get("remaining") or 0), str(item.get("reset_after") or "") or None, False
         return 0, None, True
 
-    def _get_me(self) -> Dict[str, Any]:
+    def _get_me(self, timeout_secs: float = 20) -> Dict[str, Any]:
         path = "/backend-api/me"
-        response = self.session.get(self.base_url + path, headers=self._headers(path), timeout=20)
+        response = self.session.get(self.base_url + path, headers=self._headers(path), timeout=timeout_secs)
         if response.status_code != 200:
             if response.status_code == 401:
                 raise InvalidAccessTokenError(f"{path} failed: HTTP {response.status_code}")
             raise RuntimeError(f"{path} failed: HTTP {response.status_code}")
         return response.json()
+
+    def probe_user(self, timeout_secs: float = 5) -> Dict[str, Any]:
+        """轻量存活探测，只确认 token 能访问当前用户信息。"""
+        if not self.access_token:
+            raise RuntimeError("access_token is required")
+        return self._get_me(timeout_secs)
 
     def _get_conversation_init(self) -> Dict[str, Any]:
         path = "/backend-api/conversation/init"

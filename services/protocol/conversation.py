@@ -940,6 +940,21 @@ def try_stream_codex_image_outputs_with_pool(
             except Exception as exc:
                 if is_token_invalid_error(exc):
                     error_message = str(exc)
+                    refreshed_token = account_service.refresh_oauth_access_token(active_token, force=True)
+                    if refreshed_token and refreshed_token != active_token:
+                        excluded_tokens.add(active_token)
+                        token = refreshed_token
+                        logger.warning({
+                            "event": "codex_image_account_refreshed_after_invalid",
+                            "model": request.model,
+                            "requested_resolution": request.resolution or "",
+                            "requested_size": request.size or "",
+                            "codex_size": image_size,
+                            "old_token": anonymize_token(active_token),
+                            "new_token": anonymize_token(refreshed_token),
+                            "error": error_message[:500],
+                        })
+                        continue
                     account_service.invalidate_token(active_token, "codex_image_stream")
                     excluded_tokens.add(active_token)
                     logger.warning({

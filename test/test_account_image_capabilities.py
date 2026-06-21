@@ -14,7 +14,7 @@ from services.auth_service import AuthService
 from services.cpa_service import _account_payload_from_auth_file
 from services.sub2api_service import _account_payload_from_remote
 from services.storage.json_storage import JSONStorageBackend
-from utils.helper import anonymize_token
+from utils.helper import UpstreamHTTPError, anonymize_token
 
 
 class AccountCapabilityTests(unittest.TestCase):
@@ -229,25 +229,256 @@ class AccountCapabilityTests(unittest.TestCase):
             ])
             invalidated = []
 
-            def fake_fetch(token: str, event: str = "") -> dict:
-                if token == "bad-token":
-                    raise RuntimeError("status=401 token_revoked")
-                return {
-                    "access_token": token,
-                    "status": "正常",
-                    "quota": 1,
-                    "image_quota_unknown": True,
-                    "source_type": "web",
-                    "type": "free",
-                }
+            from services import account_service as account_module
+            from services.openai_backend_api import InvalidAccessTokenError
 
-            service.fetch_remote_info = fake_fetch
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    if self.access_token == "bad-token":
+                        raise InvalidAccessTokenError("status=401 token_revoked")
+                    return {"id": "user-1"}
+
+            service.refresh_oauth_access_token = lambda token, force=False: ""
             service.invalidate_token = lambda token, event: invalidated.append((token, event)) or False
 
-            token = service.get_available_access_token()
+            with (
+                mock.patch.dict(account_module.config.data, {
+                    "image_probe_timeout_secs": 5,
+                    "image_probe_success_ttl_secs": 5,
+                }),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                token = service.get_available_access_token()
 
             self.assertEqual(token, "good-token")
             self.assertEqual(invalidated, [("bad-token", "get_available_access_token")])
+
+    def test_get_available_access_token_uses_recent_success_probe_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "token-1", "quota": 1, "image_quota_unknown": True},
+            ])
+            calls = []
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    calls.append((self.access_token, timeout_secs))
+                    return {"id": "user-1", "email": "u@example.com"}
+
+                def get_user_info(self) -> dict:
+                    raise AssertionError("full refresh should not run in image selection")
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {
+                    "image_probe_success_ttl_secs": 5,
+                    "image_probe_timeout_secs": 5,
+                }),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                self.assertEqual(service.get_available_access_token(), "token-1")
+                self.assertEqual(service.get_available_access_token(), "token-1")
+
+            self.assertEqual(calls, [("token-1", 5)])
+
+    def test_get_available_access_token_reprobes_after_success_ttl_expires(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "token-1", "quota": 1, "image_quota_unknown": True},
+            ])
+            service._image_probe_success_at["token-1"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+            calls = []
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    calls.append(self.access_token)
+                    return {"id": "user-1"}
+
+                def get_user_info(self) -> dict:
+                    raise AssertionError("full refresh should not run in image selection")
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {
+                    "image_probe_success_ttl_secs": 5,
+                    "image_probe_timeout_secs": 5,
+                }),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                self.assertEqual(service.get_available_access_token(), "token-1")
+
+            self.assertEqual(calls, ["token-1"])
+
+    def test_get_available_access_token_forces_oauth_refresh_on_probe_401(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "old-token", "quota": 1, "image_quota_unknown": True, "refresh_token": "rt-1"},
+                {"access_token": "fresh-token", "quota": 1, "image_quota_unknown": True, "refresh_token": "rt-1"},
+            ])
+            refresh_calls = []
+
+            from services.openai_backend_api import InvalidAccessTokenError
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    if self.access_token == "old-token":
+                        raise InvalidAccessTokenError("status=401 token_revoked")
+                    return {"id": "user-1"}
+
+            def fake_refresh(token: str, *, force: bool = False) -> str:
+                refresh_calls.append((token, force))
+                return "fresh-token"
+
+            from services import account_service as account_module
+
+            service.refresh_oauth_access_token = fake_refresh
+            with (
+                mock.patch.dict(account_module.config.data, {"image_probe_timeout_secs": 5}),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                self.assertEqual(service.get_available_access_token(), "fresh-token")
+
+            self.assertEqual(refresh_calls, [("old-token", True)])
+
+    def test_get_available_access_token_marks_429_and_tries_next_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "limited-token", "quota": 1, "image_quota_unknown": True},
+                {"access_token": "good-token", "quota": 1, "image_quota_unknown": True},
+            ])
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    if self.access_token == "limited-token":
+                        raise UpstreamHTTPError("/backend-api/me", 429, {"error": "rate_limit_exceeded"})
+                    return {"id": "user-1"}
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {"image_probe_timeout_secs": 5}),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                self.assertEqual(service.get_available_access_token(), "good-token")
+
+            self.assertEqual(service.get_account("limited-token")["status"], "限流")
+
+    def test_get_available_access_token_skips_recent_probe_network_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "slow-token", "quota": 1, "image_quota_unknown": True},
+                {"access_token": "good-token", "quota": 1, "image_quota_unknown": True},
+            ])
+            calls = []
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def probe_user(self, timeout_secs: float = 5) -> dict:
+                    calls.append(self.access_token)
+                    if self.access_token == "slow-token":
+                        raise RuntimeError("temporary network timeout")
+                    return {"id": "user-1"}
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {
+                    "image_probe_failure_ttl_secs": 10,
+                    "image_probe_timeout_secs": 5,
+                }),
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend),
+            ):
+                self.assertEqual(service.get_available_access_token(), "good-token")
+                self.assertEqual(service.get_available_access_token(), "good-token")
+
+            self.assertEqual(calls, ["slow-token", "good-token"])
+
+    def test_list_refresh_candidate_tokens_includes_limited_and_stale_active_accounts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            stale = (datetime.now(timezone.utc) - timedelta(seconds=400)).isoformat()
+            fresh = datetime.now(timezone.utc).isoformat()
+            service.add_account_items([
+                {"access_token": "limited-token", "status": "限流", "quota": 0, "image_quota_unknown": True, "remote_info_refreshed_at": fresh},
+                {"access_token": "stale-token", "status": "正常", "quota": 1, "remote_info_refreshed_at": stale},
+                {"access_token": "fresh-token", "status": "正常", "quota": 1, "remote_info_refreshed_at": fresh},
+                {"access_token": "disabled-token", "status": "禁用", "quota": 1, "remote_info_refreshed_at": stale},
+            ])
+
+            from services import account_service as account_module
+
+            with mock.patch.dict(account_module.config.data, {"account_info_refresh_ttl_secs": 300}):
+                self.assertEqual(
+                    set(service.list_refresh_candidate_tokens()),
+                    {"limited-token", "stale-token"},
+                )
+
+    def test_refresh_oauth_access_token_skips_when_not_near_expiry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            expires_at = int((datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp())
+            service.add_account_items([
+                {"access_token": "token-1", "refresh_token": "rt-1", "expires_at": expires_at},
+            ])
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {"codex_oauth_refresh_skew_secs": 300}),
+                mock.patch("services.openai_backend_api.refresh_codex_oauth_token") as refresh,
+            ):
+                self.assertEqual(service.refresh_oauth_access_token("token-1"), "")
+
+            refresh.assert_not_called()
+
+    def test_refresh_oauth_access_token_refreshes_when_near_expiry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            expires_at = int((datetime.now(timezone.utc) + timedelta(seconds=30)).timestamp())
+            service.add_account_items([
+                {"access_token": "old-token", "refresh_token": "rt-1", "expires_at": expires_at},
+            ])
+
+            from services import account_service as account_module
+
+            with (
+                mock.patch.dict(account_module.config.data, {"codex_oauth_refresh_skew_secs": 300}),
+                mock.patch("services.openai_backend_api.refresh_codex_oauth_token") as refresh,
+            ):
+                refresh.return_value = {
+                    "access_token": "new-token",
+                    "refresh_token": "rt-2",
+                    "expires_at": int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp()),
+                }
+                self.assertEqual(service.refresh_oauth_access_token("old-token"), "new-token")
+
+            refresh.assert_called_once()
+            self.assertIsNone(service.get_account("old-token"))
+            self.assertIsNotNone(service.get_account("new-token"))
 
     def test_fetch_remote_info_uses_refreshed_oauth_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -276,7 +507,7 @@ class AccountCapabilityTests(unittest.TestCase):
                         "type": "Plus",
                     }
 
-            service.refresh_oauth_access_token = lambda token: "fresh-token"
+            service.refresh_oauth_access_token = lambda token, force=False: "fresh-token"
             with mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend):
                 account = service.fetch_remote_info("old-token", "unit_test")
 
@@ -301,7 +532,7 @@ class AccountCapabilityTests(unittest.TestCase):
                 def get_user_info(self) -> dict:
                     raise InvalidAccessTokenError("status=401 token_revoked")
 
-            service.refresh_oauth_access_token = lambda token: ""
+            service.refresh_oauth_access_token = lambda token, force=False: ""
             service.invalidate_token = lambda token, event: invalidated.append((token, event)) or False
 
             with mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend):
