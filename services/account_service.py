@@ -80,6 +80,33 @@ class AccountService:
             or "usage_limit_reached" in text
         )
 
+    @staticmethod
+    def _is_invalid_token_error(exc: Exception | str) -> bool:
+        status_code = getattr(exc, "status_code", None)
+        if status_code == 401:
+            return True
+        class_name = type(exc).__name__.lower()
+        if "invalidaccesstoken" in class_name:
+            return True
+        text = str(exc or "").lower()
+        return (
+            "status=401" in text
+            or "http 401" in text
+            or "token_invalidated" in text
+            or "token_revoked" in text
+            or "authentication token has been invalidated" in text
+            or "invalidated oauth token" in text
+            or "invalid access token" in text
+            or "invalid_access_token" in text
+        )
+
+    def invalidate_token(self, access_token: str, event: str) -> bool:
+        access_token = str(access_token or "").strip()
+        if not access_token:
+            return False
+        self.release_image_slot(access_token)
+        return self.remove_invalid_token(access_token, event)
+
     @classmethod
     def _is_image_account_available(cls, account: dict) -> bool:
         if not isinstance(account, dict):
@@ -322,6 +349,8 @@ class AccountService:
                         headers=getattr(exc, "headers", None),
                         body=getattr(exc, "body", None),
                     )
+                elif self._is_invalid_token_error(exc):
+                    self.invalidate_token(access_token, "get_available_access_token")
                 else:
                     self.release_image_slot(access_token)
                 continue
@@ -852,14 +881,22 @@ class AccountService:
             raise ValueError("access_token is required")
 
         try:
-            from services.openai_backend_api import InvalidAccessTokenError, OpenAIBackendAPI
+            from services.openai_backend_api import OpenAIBackendAPI
             result = OpenAIBackendAPI(access_token).get_user_info()
-        except InvalidAccessTokenError:
+        except Exception as exc:
+            if not self._is_invalid_token_error(exc):
+                raise
             refreshed_token = self.refresh_oauth_access_token(access_token)
             if not refreshed_token:
-                self.remove_invalid_token(access_token, event)
+                self.invalidate_token(access_token, event)
                 raise
-            result = OpenAIBackendAPI(refreshed_token).get_user_info()
+            try:
+                result = OpenAIBackendAPI(refreshed_token).get_user_info()
+            except Exception as refresh_exc:
+                if not self._is_invalid_token_error(refresh_exc):
+                    raise
+                self.invalidate_token(refreshed_token, event)
+                raise
             access_token = refreshed_token
         return self.update_account(access_token, result)
 

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("CHATGPT2API_AUTH_KEY", "test-auth")
 
@@ -218,6 +219,96 @@ class AccountCapabilityTests(unittest.TestCase):
             self.assertGreaterEqual(reset_at, before + timedelta(seconds=60))
             self.assertLessEqual(reset_at, after + timedelta(seconds=60))
             self.assertFalse(AccountService._is_image_account_available(updated))
+
+    def test_get_available_access_token_skips_invalid_probe_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "bad-token", "quota": 1, "image_quota_unknown": True},
+                {"access_token": "good-token", "quota": 1, "image_quota_unknown": True},
+            ])
+            invalidated = []
+
+            def fake_fetch(token: str, event: str = "") -> dict:
+                if token == "bad-token":
+                    raise RuntimeError("status=401 token_revoked")
+                return {
+                    "access_token": token,
+                    "status": "正常",
+                    "quota": 1,
+                    "image_quota_unknown": True,
+                    "source_type": "web",
+                    "type": "free",
+                }
+
+            service.fetch_remote_info = fake_fetch
+            service.invalidate_token = lambda token, event: invalidated.append((token, event)) or False
+
+            token = service.get_available_access_token()
+
+            self.assertEqual(token, "good-token")
+            self.assertEqual(invalidated, [("bad-token", "get_available_access_token")])
+
+    def test_fetch_remote_info_uses_refreshed_oauth_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "old-token", "refresh_token": "rt-1", "id_token": "id-1", "quota": 1},
+                {"access_token": "fresh-token", "refresh_token": "rt-1", "id_token": "id-1", "quota": 1},
+            ])
+            backend_tokens = []
+
+            from services.openai_backend_api import InvalidAccessTokenError
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+                    backend_tokens.append(access_token)
+
+                def get_user_info(self) -> dict:
+                    if self.access_token == "old-token":
+                        raise InvalidAccessTokenError("status=401 token_revoked")
+                    return {
+                        "status": "正常",
+                        "quota": 1,
+                        "image_quota_unknown": True,
+                        "source_type": "codex",
+                        "type": "Plus",
+                    }
+
+            service.refresh_oauth_access_token = lambda token: "fresh-token"
+            with mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend):
+                account = service.fetch_remote_info("old-token", "unit_test")
+
+            self.assertEqual(backend_tokens, ["old-token", "fresh-token"])
+            self.assertIsNotNone(account)
+            self.assertEqual(account["access_token"], "fresh-token")
+
+    def test_fetch_remote_info_invalidates_when_oauth_refresh_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_account_items([
+                {"access_token": "old-token", "refresh_token": "rt-1", "id_token": "id-1", "quota": 1},
+            ])
+            invalidated = []
+
+            from services.openai_backend_api import InvalidAccessTokenError
+
+            class FakeBackend:
+                def __init__(self, access_token: str):
+                    self.access_token = access_token
+
+                def get_user_info(self) -> dict:
+                    raise InvalidAccessTokenError("status=401 token_revoked")
+
+            service.refresh_oauth_access_token = lambda token: ""
+            service.invalidate_token = lambda token, event: invalidated.append((token, event)) or False
+
+            with mock.patch("services.openai_backend_api.OpenAIBackendAPI", FakeBackend):
+                with self.assertRaises(InvalidAccessTokenError):
+                    service.fetch_remote_info("old-token", "unit_test")
+
+            self.assertEqual(invalidated, [("old-token", "unit_test")])
 
     def test_remove_unhealthy_accounts_removes_failed_accounts_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

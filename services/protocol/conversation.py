@@ -13,7 +13,7 @@ from typing import Any, Iterable, Iterator
 import tiktoken
 from PIL import Image
 
-from services.account_service import account_service
+from services.account_service import AccountService, account_service
 from services.config import config
 from services.openai_backend_api import OpenAIBackendAPI
 from services.protocol.chatgpt_markup import collect_references, sanitize
@@ -55,13 +55,7 @@ class ImageGenerationError(Exception):
 
 
 def is_token_invalid_error(message: str) -> bool:
-    text = str(message or "").lower()
-    return (
-        "token_invalidated" in text
-        or "token_revoked" in text
-        or "authentication token has been invalidated" in text
-        or "invalidated oauth token" in text
-    )
+    return AccountService._is_invalid_token_error(message)
 
 
 def is_rate_limit_error(exc: Exception | str) -> bool:
@@ -944,6 +938,23 @@ def try_stream_codex_image_outputs_with_pool(
                 account_service.mark_image_result(active_token, returned_result)
                 return
             except Exception as exc:
+                if is_token_invalid_error(exc):
+                    error_message = str(exc)
+                    account_service.invalidate_token(active_token, "codex_image_stream")
+                    excluded_tokens.add(active_token)
+                    logger.warning({
+                        "event": "codex_image_account_invalid",
+                        "model": request.model,
+                        "requested_resolution": request.resolution or "",
+                        "requested_size": request.size or "",
+                        "codex_size": image_size,
+                        "token": anonymize_token(active_token),
+                        "error": error_message[:500],
+                    })
+                    token, selected_plan_type, plan_error = select_token(excluded_tokens)
+                    if token:
+                        continue
+                    raise RuntimeError(error_message or plan_error or "no available codex image quota") from exc
                 if is_rate_limit_error(exc):
                     last_rate_limit_error = str(exc)
                     account_service.mark_image_rate_limited(
@@ -1100,9 +1111,17 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
             except Exception as exc:
                 last_error = str(exc)
                 logger.warning({"event": "image_stream_fail", "request_token": anonymize_token(token), "error": last_error})
-                if not emitted_for_token and is_token_invalid_error(last_error):
-                    account_service.mark_image_result(token, False)
-                    account_service.remove_invalid_token(token, "image_stream")
+                if is_token_invalid_error(exc):
+                    account_service.invalidate_token(token, "image_stream")
+                    logger.warning({
+                        "event": "image_account_invalid",
+                        "model": request.model,
+                        "requested_resolution": request.resolution or "",
+                        "requested_size": request.size or "",
+                        "token": anonymize_token(token),
+                        "error": last_error[:500],
+                        "emitted_for_token": emitted_for_token,
+                    })
                     continue
                 if is_rate_limit_error(exc):
                     account_service.mark_image_rate_limited(
