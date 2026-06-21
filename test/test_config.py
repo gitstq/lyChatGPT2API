@@ -58,6 +58,22 @@ class ConfigLoadingTests(unittest.TestCase):
                 else:
                     module.os.environ["CHATGPT2API_AUTH_KEY"] = old_env_auth_key
 
+    def test_auto_remove_unhealthy_accounts_defaults_to_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self.config_module.ConfigStore(Path(tmp_dir) / "config.json")
+
+            self.assertFalse(store.auto_remove_unhealthy_accounts)
+            self.assertFalse(store.get()["auto_remove_unhealthy_accounts"])
+
+    def test_auto_remove_unhealthy_accounts_parses_string_booleans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self.config_module.ConfigStore(Path(tmp_dir) / "config.json")
+
+            store.update({"auto_remove_unhealthy_accounts": "true"})
+            self.assertTrue(store.auto_remove_unhealthy_accounts)
+            store.update({"auto_remove_unhealthy_accounts": "on"})
+            self.assertTrue(store.auto_remove_unhealthy_accounts)
+
 
 if __name__ == "__main__":
     unittest.main()

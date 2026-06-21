@@ -417,6 +417,30 @@ class AccountService:
                    and (token := item.get("access_token") or "")
             ]
 
+    def list_unhealthy_tokens(self) -> list[str]:
+        with self._lock:
+            return [
+                token
+                for item in self._accounts.values()
+                if int(item.get("fail") or 0) > 0
+                   and (token := item.get("access_token") or "")
+            ]
+
+    def remove_unhealthy_accounts(self) -> dict:
+        if not config.auto_remove_unhealthy_accounts:
+            return {"removed": 0, "items": self.list_accounts()}
+        tokens = self.list_unhealthy_tokens()
+        if not tokens:
+            return {"removed": 0, "items": self.list_accounts()}
+        result = self.delete_accounts(tokens, delete_mailboxes=False)
+        removed = int(result.get("removed") or 0)
+        if removed:
+            log_service.add(LOG_TYPE_ACCOUNT, "自动移除健康状态异常账号", {
+                "removed": removed,
+                "tokens": [anonymize_token(token) for token in tokens],
+            })
+        return result
+
     @staticmethod
     def _account_payload_token(item: dict) -> str:
         return str(item.get("access_token") or item.get("accessToken") or "").strip()

@@ -219,6 +219,53 @@ class AccountCapabilityTests(unittest.TestCase):
             self.assertLessEqual(reset_at, after + timedelta(seconds=60))
             self.assertFalse(AccountService._is_image_account_available(updated))
 
+    def test_remove_unhealthy_accounts_removes_failed_accounts_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_accounts(["healthy-token", "failed-token"])
+            service.update_account("failed-token", {"fail": 1})
+
+            from services import account_service as account_module
+
+            original_value = account_module.config.data.get("auto_remove_unhealthy_accounts")
+            try:
+                account_module.config.data["auto_remove_unhealthy_accounts"] = True
+                result = service.remove_unhealthy_accounts()
+            finally:
+                if original_value is None:
+                    account_module.config.data.pop("auto_remove_unhealthy_accounts", None)
+                else:
+                    account_module.config.data["auto_remove_unhealthy_accounts"] = original_value
+
+            self.assertEqual(result["removed"], 1)
+            self.assertIsNotNone(service.get_account("healthy-token"))
+            self.assertIsNone(service.get_account("failed-token"))
+
+    def test_remove_unhealthy_accounts_does_not_delete_mailboxes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = AccountService(JSONStorageBackend(Path(tmp_dir) / "accounts.json"))
+            service.add_accounts(["failed-token"])
+            service.update_account("failed-token", {"fail": 1})
+
+            from services import account_service as account_module
+
+            original_value = account_module.config.data.get("auto_remove_unhealthy_accounts")
+            calls = []
+            original_delete = service._delete_account_mailboxes
+            try:
+                account_module.config.data["auto_remove_unhealthy_accounts"] = True
+                service._delete_account_mailboxes = lambda accounts: calls.append(accounts) or {"removed": 0, "errors": []}
+                result = service.remove_unhealthy_accounts()
+            finally:
+                service._delete_account_mailboxes = original_delete
+                if original_value is None:
+                    account_module.config.data.pop("auto_remove_unhealthy_accounts", None)
+                else:
+                    account_module.config.data["auto_remove_unhealthy_accounts"] = original_value
+
+            self.assertEqual(result["removed"], 1)
+            self.assertEqual(calls, [])
+
 
 class TokenLogTests(unittest.TestCase):
     def test_anonymize_token_hides_raw_value(self) -> None:

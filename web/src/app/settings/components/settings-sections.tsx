@@ -32,6 +32,7 @@ export function AccountSection() {
   const setRefreshAccountIntervalMinute = useSettingsStore((s) => s.setRefreshAccountIntervalMinute);
   const setAutoRemoveInvalidAccounts = useSettingsStore((s) => s.setAutoRemoveInvalidAccounts);
   const setAutoRemoveRateLimitedAccounts = useSettingsStore((s) => s.setAutoRemoveRateLimitedAccounts);
+  const setAutoRemoveUnhealthyAccounts = useSettingsStore((s) => s.setAutoRemoveUnhealthyAccounts);
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
@@ -58,6 +59,13 @@ export function AccountSection() {
           onCheckedChange={(c) => setAutoRemoveRateLimitedAccounts(Boolean(c))}
         />
         自动移除限流账号
+      </label>
+      <label className={`flex items-center gap-3 ${TILE_CLASS} text-sm text-stone-700`}>
+        <Checkbox
+          checked={Boolean(config?.auto_remove_unhealthy_accounts)}
+          onCheckedChange={(c) => setAutoRemoveUnhealthyAccounts(Boolean(c))}
+        />
+        自动移除健康状态异常的账号
       </label>
     </div>
   );
