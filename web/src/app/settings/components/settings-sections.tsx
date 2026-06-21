@@ -37,14 +37,14 @@ export function AccountSection() {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <div className="space-y-2 md:col-span-2">
-        <label className={LABEL_CLASS}>账号刷新间隔（分钟）</label>
+        <label className={LABEL_CLASS}>账号刷新间隔（秒）</label>
         <Input
           value={String(config?.refresh_account_interval_minute || "")}
           onChange={(e) => setRefreshAccountIntervalMinute(e.target.value)}
           placeholder="5"
           className={INPUT_CLASS + " md:max-w-xs"}
         />
-        <p className={HELP_CLASS}>控制账号自动刷新频率。</p>
+        <p className={HELP_CLASS}>控制账号自动刷新频率，单位秒。</p>
       </div>
       <label className={`flex items-center gap-3 ${TILE_CLASS} text-sm text-stone-700`}>
         <Checkbox
